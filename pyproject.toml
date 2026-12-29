@@ -24,6 +24,9 @@ dependencies = [
     "httpx>=0.28",
 ]
 
+[project.scripts]
+aiarena-api = "aiarena_api.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/maxnus/aiarena-api"
 Repository = "https://github.com/maxnus/aiarena-api"
