@@ -18,6 +18,7 @@ fields in `aiarena/api/views/serializers.py` and `aiarena/api/views/include.py`,
   consumers use, and `_send`, which every request goes through for retries and pacing.
 - `src/aiarena_api/pacer.py`: `Pacer`, the shared request-rate cap with adaptive backoff.
 - `src/aiarena_api/schema.py`: TypedDicts for the JSON the server returns.
+- `src/aiarena_api/cli.py`: the `aiarena-api` command, a subcommand per client method a release workflow needs.
 - `tests/`: pytest; `respx` mocks httpx, so the tests never reach the network.
 
 ## Being a good client

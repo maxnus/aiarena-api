@@ -77,6 +77,20 @@ and `client.count(path, params)`, which take a path relative to `https://aiarena
 only on the API's own server, because every request carries your token; fetch anything else, such as a replay's
 signed download URL, with a plain HTTP client.
 
+## Command line
+
+`aiarena-api update-bot` uploads a new version of a bot you own, for a release workflow that does not write Python. It
+reads the token from `AIARENA_API_TOKEN` and sends only what it is given, so a setting left out stays as it is on the
+site:
+
+```bash
+uvx aiarena-api update-bot 961 --zip build/MyBot_1.2.0.zip --description description.md --zip-private --data-enabled
+```
+
+`--description` replaces the bot's wiki article with the file's Markdown. The settings come in pairs:
+`--zip-public` or `--zip-private`, `--data-public` or `--data-private`, and `--data-enabled` or `--data-disabled`,
+whether the bot is given its data in its games. A refusal prints the server's reason and exits with 1.
+
 ## Develop
 
 ```bash
