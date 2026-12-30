@@ -128,9 +128,10 @@ empty folder. `games.json` lists the games oldest first, from the bot's side:
 ```
 
 `result` and `result_cause` are the participation's, as `ParticipationResult` and `ResultCause` in `schema.py` list
-them, and `log` is the log's folder, or null when aiarena keeps no log of the game. A game is in the window by when it
-finished, and the listing reads three hours further back, for a game that was created before the window and
-finished inside it.
+them. `log` is the log's folder, or null when no log could be fetched: aiarena keeps none, or cleaned it up meanwhile,
+or the token's user does not own the bot. A message on stderr says which, game by game. A game is in the window by
+when it finished, and the listing reads a week further back, since a ladder match can wait for its round for days
+before it is played.
 
 ## Develop
 

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import io
 import json
+import math
 import os
 import sys
 import zipfile
@@ -27,11 +28,13 @@ _BOT_CHANGES = (
 )
 
 # `bot-games` finds a game by when it finished, but matches are listed by when they were created, so the listing reads
-# this far past the start of the window, to catch a match created before it that finished inside it.
-_LONGEST_FROM_CREATED_TO_FINISHED = timedelta(hours=3)
+# this far past the start of the window, to catch a match created before it that finished inside it. A ladder match
+# waits for its round: of 766,561 between 2025-02 and 2026-10, half finished 7 hours or more after they were created,
+# one in a thousand 39 hours or more, and the slowest after 113 hours.
+_LONGEST_FROM_CREATED_TO_FINISHED = timedelta(days=7)
 
-# `bot-games` reads only the newest rows of each listing, so it asks for small pages.
-_RECENT_PAGE_SIZE = 50
+# `bot-games` reads about a week of each listing's newest rows, so it asks for pages smaller than the client's.
+_RECENT_PAGE_SIZE = 100
 
 # The file `bot-games` writes into its folder.
 GAMES_FILE = "games.json"
@@ -153,8 +156,8 @@ async def _update_bot(args: argparse.Namespace) -> int:
 
 
 def _check_bot_games(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    if args.hours <= 0:
-        parser.error("--hours must be more than 0")
+    if not math.isfinite(args.hours) or args.hours <= 0:
+        parser.error("--hours must be a number more than 0")
     out: Path = args.out
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         parser.error(f"{out} is not a new or empty folder")
@@ -172,6 +175,9 @@ async def _bot_games(args: argparse.Namespace) -> int:
     listing = {"bot": args.bot_id, "since": since.isoformat(), "games": games}
     (args.out / GAMES_FILE).write_text(json.dumps(listing, indent=2) + "\n", encoding="utf-8")
     logs = sum(1 for game in games if game["log"] is not None)
+    if games and not logs:
+        # aiarena hands a bot's logs only to its owner, and lists no log to anyone else.
+        print(f"none of the games has a log: does the token's user own bot {args.bot_id}?", file=sys.stderr)
     print(
         f"Wrote {len(games)} games of bot {args.bot_id} that finished since {since:%Y-%m-%d %H:%M} UTC to {args.out},"
         f" {logs} with their logs"

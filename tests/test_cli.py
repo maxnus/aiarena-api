@@ -182,25 +182,27 @@ class TestBotGames:
     def test_the_games_that_finished_in_the_window_are_written_with_their_logs(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A match is in the window by when it finished. The listing reads three hours past the window's start, for a
-        match created before it, and stops at the first match created earlier."""
+        """A match is in the window by when it finished. The listing reads a week past the window's start, for a
+        match created days before it, and stops at the first match created earlier."""
         out = tmp_path / "games"
         matches = [
-            made_up_match(105, created=1, finished=None),
-            made_up_match(104, created=2, finished=1.5),
-            made_up_match(103, created=25, finished=23, bot_seat=2),
-            made_up_match(102, created=26, finished=25.5),
-            made_up_match(101, created=28, finished=27.5),
+            made_up_match(106, created=1, finished=None),
+            made_up_match(105, created=2, finished=1.5),
+            made_up_match(104, created=26, finished=25.5),
+            made_up_match(103, created=60, finished=23, bot_seat=2),
+            made_up_match(102, created=100, finished=99),
+            made_up_match(101, created=200, finished=199),
         ]
         participations = [
-            made_up_participation(105),
-            made_up_participation(104, cause="crash"),
+            made_up_participation(106),
+            made_up_participation(105, cause="crash"),
+            made_up_participation(104),
             made_up_participation(103, result="win", log=False, seat=2),
             made_up_participation(102),
         ]
         with respx.mock() as server:
             routes = serve(server, matches, participations, more_matches=True)
-            log_route = server.get(f"{DEFAULT_BASE_URL}/match-participations/1040/match-log/").mock(
+            log_route = server.get(f"{DEFAULT_BASE_URL}/match-participations/1050/match-log/").mock(
                 return_value=httpx.Response(200, content=log_zip("Traceback (most recent call last):\n"))
             )
 
@@ -211,7 +213,7 @@ class TestBotGames:
         assert log_route.call_count == 1
         listing = read_games(out)
         assert listing["bot"] == 961
-        assert [game["match"] for game in listing["games"]] == [103, 104]
+        assert [game["match"] for game in listing["games"]] == [103, 105]
         assert listing["games"][0] == {
             "match": 103,
             "participation": 1030,
@@ -223,9 +225,9 @@ class TestBotGames:
             "game_steps": 9000,
             "log": None,
         }
-        assert (listing["games"][1]["result_cause"], listing["games"][1]["log"]) == ("crash", "104")
-        assert (out / "104" / "stdout.log").read_text(encoding="utf-8") == "Traceback (most recent call last):\n"
-        assert (out / "104" / "stderr.log").exists()
+        assert (listing["games"][1]["result_cause"], listing["games"][1]["log"]) == ("crash", "105")
+        assert (out / "105" / "stdout.log").read_text(encoding="utf-8") == "Traceback (most recent call last):\n"
+        assert (out / "105" / "stderr.log").exists()
         assert capsys.readouterr().out.startswith("Wrote 2 games of bot 961 that finished since ")
 
     def test_a_log_gone_since_the_listing_is_left_out(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -239,7 +241,9 @@ class TestBotGames:
             assert main(["bot-games", "961", "--out", str(out)]) == 0
 
         assert read_games(out)["games"][0]["log"] is None
-        assert "match 104: its log is gone (404)" in capsys.readouterr().err
+        errors = capsys.readouterr().err
+        assert "match 104: its log is gone (404)" in errors
+        assert "does the token's user own bot 961?" in errors
 
     def test_a_match_without_the_bot_s_participation_is_left_out(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -256,7 +260,7 @@ class TestBotGames:
     def test_no_games_in_the_window_write_an_empty_listing(self, tmp_path: Path) -> None:
         out = tmp_path / "games"
         with respx.mock(assert_all_called=False) as server:
-            routes = serve(server, [made_up_match(101, created=40, finished=39)], [])
+            routes = serve(server, [made_up_match(101, created=200, finished=199)], [])
 
             assert main(["bot-games", "961", "--hours", "6", "--out", str(out)]) == 0
 
@@ -275,6 +279,8 @@ class TestBotGames:
         "arguments",
         [
             pytest.param(["--hours", "0"], id="no hours"),
+            pytest.param(["--hours", "nan"], id="hours not a number"),
+            pytest.param(["--hours", "inf"], id="endless hours"),
             pytest.param(["--out", "{folder_with_a_file}"], id="a folder that holds a file"),
             pytest.param([], id="no folder"),
         ],

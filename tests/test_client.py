@@ -160,6 +160,19 @@ class TestPaging:
         assert [call.request.url.params.get("ordering") for call in route.calls] == ["id"] * 7
 
     @respx.mock
+    def test_a_bot_s_match_shifted_onto_the_next_page_is_not_yielded_twice(self) -> None:
+        """A match created while a newest-first listing is paged pushes the last row of a page onto the next."""
+        second_page = f"{BASE}/matches/?offset=2"
+        respx.get(second_page).mock(
+            return_value=httpx.Response(200, json={"next": None, "results": [{"id": 2}, {"id": 1}]})
+        )
+        respx.get(f"{BASE}/matches/").mock(
+            return_value=httpx.Response(200, json={"next": second_page, "results": [{"id": 3}, {"id": 2}]})
+        )
+        rows = run(lambda c: collect(c.list_bot_matches(961, newest_first=True)))
+        assert [row["id"] for row in rows] == [3, 2, 1]
+
+    @respx.mock
     def test_a_bot_s_matches_newest_first_in_small_pages(self) -> None:
         route = respx.get(f"{BASE}/matches/").mock(return_value=httpx.Response(200, json={"next": None, "results": []}))
         run(lambda c: collect(c.list_bot_matches(961, newest_first=True, page_size=50)))
