@@ -79,9 +79,12 @@ signed download URL, with a plain HTTP client.
 
 ## Command line
 
-`aiarena-api update-bot` uploads a new version of a bot you own, for a release workflow that does not write Python. It
-reads the token from `AIARENA_API_TOKEN` and sends only what it is given, so a setting left out stays as it is on the
-site:
+`aiarena-api` does what a bot's workflows need without writing Python, with the token in `AIARENA_API_TOKEN`.
+
+### Uploading a bot
+
+`aiarena-api update-bot` uploads a new version of a bot you own, for a release workflow. It sends only what it is
+given, so a setting left out stays as it is on the site:
 
 ```bash
 uvx aiarena-api update-bot 961 --zip build/MyBot_1.2.0.zip --description description.md --zip-private --data-enabled
@@ -90,6 +93,44 @@ uvx aiarena-api update-bot 961 --zip build/MyBot_1.2.0.zip --description descrip
 `--description` replaces the bot's wiki article with the file's Markdown. The settings come in pairs:
 `--zip-public` or `--zip-private`, `--data-public` or `--data-private`, and `--data-enabled` or `--data-disabled`,
 whether the bot is given its data in its games. A refusal prints the server's reason and exits with 1.
+
+### A bot's recent games
+
+`aiarena-api bot-games` fetches the games of a bot you own that finished in the last hours, `--hours`, 24 by default,
+for a workflow that checks them, such as one that reports the bot's crashes:
+
+```bash
+uvx aiarena-api bot-games 961 --hours 26 --out games
+```
+
+It writes `games/games.json`, and unpacks each game's log, which only the bot's owner may download, into a folder
+named by its match, `games/5030848/`, holding the bot's `stdout.log` and `stderr.log`. `--out` must be a new or an
+empty folder. `games.json` lists the games oldest first, from the bot's side:
+
+```json
+{
+  "bot": 961,
+  "since": "2026-12-29T05:17:00+00:00",
+  "games": [
+    {
+      "match": 5030848,
+      "participation": 10061696,
+      "finished": "2026-12-29T21:44:10.123456Z",
+      "map": "PylonAIE_v4",
+      "opponent": "AnotherBot",
+      "result": "loss",
+      "result_cause": "crash",
+      "game_steps": 9000,
+      "log": "5030848"
+    }
+  ]
+}
+```
+
+`result` and `result_cause` are the participation's, as `ParticipationResult` and `ResultCause` in `schema.py` list
+them, and `log` is the log's folder, or null when aiarena keeps no log of the game. A game is in the window by when it
+finished, and the listing reads three hours further back, for a game that was created before the window and
+finished inside it.
 
 ## Develop
 

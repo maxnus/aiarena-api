@@ -1,13 +1,18 @@
 """The `aiarena-api` command against a mocked server: respx intercepts httpx without going to the network."""
 
+import io
+import json
+import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 import respx
 
 from aiarena_api import DEFAULT_BASE_URL, TOKEN_ENV
-from aiarena_api.cli import main
+from aiarena_api.cli import GAMES_FILE, main
 
 BOT_URL = f"{DEFAULT_BASE_URL}/bots/961/"
 
@@ -102,3 +107,190 @@ class TestUpdateBot:
             main(["update-bot", "961", "--zip", str(bot_zip)])
         assert exit_info.value.code == 2
         assert TOKEN_ENV in capsys.readouterr().err
+
+
+NOW = datetime.now(UTC)
+
+
+def hours_ago(hours: float) -> str:
+    """A time `hours` before now, as the server writes one."""
+    return (NOW - timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+
+
+def made_up_match(match_id: int, *, created: float, finished: float | None, bot_seat: int = 1) -> dict[str, Any]:
+    """A match of bot 961 created and finished the given hours ago, None for a match still playing, the bot in seat
+    `bot_seat` against Opponent."""
+    names = ("MyBot", "Opponent") if bot_seat == 1 else ("Opponent", "MyBot")
+    result = None
+    if finished is not None:
+        result = {"created": hours_ago(finished), "bot1_name": names[0], "bot2_name": names[1], "game_steps": 9000}
+    return {"id": match_id, "map": 7, "created": hours_ago(created), "result": result}
+
+
+def made_up_participation(
+    match_id: int, *, result: str = "loss", cause: str = "game_rules", log: bool = True, seat: int = 1
+) -> dict[str, Any]:
+    """Bot 961's side of a match, its id ten times the match's."""
+    match_log = f"https://aiarena.net/media/{match_id}.zip" if log else None
+    return {
+        "id": match_id * 10,
+        "match": match_id,
+        "participant_number": seat,
+        "result": result,
+        "result_cause": cause,
+        "match_log": match_log,
+    }
+
+
+def log_zip(stdout: str) -> bytes:
+    """A match log as aiarena serves it: a zip of the bot's logs folder."""
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as log_files:
+        log_files.writestr("stdout.log", stdout)
+        log_files.writestr("stderr.log", "")
+    return archive.getvalue()
+
+
+def serve(
+    server: respx.Router,
+    matches: list[dict[str, Any]],
+    participations: list[dict[str, Any]],
+    *,
+    more_matches: bool = False,
+) -> dict[str, respx.Route]:
+    """Serve bot 961's matches and participations, newest first, and its one map. With `more_matches`, the page of
+    matches links to a next one, which serves the same matches again."""
+    next_page = f"{DEFAULT_BASE_URL}/matches/?offset=50" if more_matches else None
+    return {
+        "matches": server.get(f"{DEFAULT_BASE_URL}/matches/").mock(
+            return_value=httpx.Response(200, json={"next": next_page, "results": matches})
+        ),
+        "participations": server.get(f"{DEFAULT_BASE_URL}/match-participations/").mock(
+            return_value=httpx.Response(200, json={"count": len(participations), "results": participations})
+        ),
+        "map": server.get(f"{DEFAULT_BASE_URL}/maps/7/").mock(
+            return_value=httpx.Response(200, json={"id": 7, "name": "PylonAIE_v4"})
+        ),
+    }
+
+
+def read_games(out: Path) -> dict[str, Any]:
+    return json.loads((out / GAMES_FILE).read_text(encoding="utf-8"))
+
+
+class TestBotGames:
+    def test_the_games_that_finished_in_the_window_are_written_with_their_logs(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A match is in the window by when it finished. The listing reads three hours past the window's start, for a
+        match created before it, and stops at the first match created earlier."""
+        out = tmp_path / "games"
+        matches = [
+            made_up_match(105, created=1, finished=None),
+            made_up_match(104, created=2, finished=1.5),
+            made_up_match(103, created=25, finished=23, bot_seat=2),
+            made_up_match(102, created=26, finished=25.5),
+            made_up_match(101, created=28, finished=27.5),
+        ]
+        participations = [
+            made_up_participation(105),
+            made_up_participation(104, cause="crash"),
+            made_up_participation(103, result="win", log=False, seat=2),
+            made_up_participation(102),
+        ]
+        with respx.mock() as server:
+            routes = serve(server, matches, participations, more_matches=True)
+            log_route = server.get(f"{DEFAULT_BASE_URL}/match-participations/1040/match-log/").mock(
+                return_value=httpx.Response(200, content=log_zip("Traceback (most recent call last):\n"))
+            )
+
+            assert main(["bot-games", "961", "--out", str(out)]) == 0
+
+        assert routes["matches"].call_count == 1
+        assert routes["map"].call_count == 1
+        assert log_route.call_count == 1
+        listing = read_games(out)
+        assert listing["bot"] == 961
+        assert [game["match"] for game in listing["games"]] == [103, 104]
+        assert listing["games"][0] == {
+            "match": 103,
+            "participation": 1030,
+            "finished": hours_ago(23),
+            "map": "PylonAIE_v4",
+            "opponent": "Opponent",
+            "result": "win",
+            "result_cause": "game_rules",
+            "game_steps": 9000,
+            "log": None,
+        }
+        assert (listing["games"][1]["result_cause"], listing["games"][1]["log"]) == ("crash", "104")
+        assert (out / "104" / "stdout.log").read_text(encoding="utf-8") == "Traceback (most recent call last):\n"
+        assert (out / "104" / "stderr.log").exists()
+        assert capsys.readouterr().out.startswith("Wrote 2 games of bot 961 that finished since ")
+
+    def test_a_log_gone_since_the_listing_is_left_out(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        out = tmp_path / "games"
+        with respx.mock() as server:
+            serve(server, [made_up_match(104, created=2, finished=1)], [made_up_participation(104)])
+            server.get(f"{DEFAULT_BASE_URL}/match-participations/1040/match-log/").mock(
+                return_value=httpx.Response(404)
+            )
+
+            assert main(["bot-games", "961", "--out", str(out)]) == 0
+
+        assert read_games(out)["games"][0]["log"] is None
+        assert "match 104: its log is gone (404)" in capsys.readouterr().err
+
+    def test_a_match_without_the_bot_s_participation_is_left_out(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        out = tmp_path / "games"
+        with respx.mock(assert_all_called=False) as server:
+            serve(server, [made_up_match(104, created=2, finished=1)], [])
+
+            assert main(["bot-games", "961", "--out", str(out)]) == 0
+
+        assert read_games(out)["games"] == []
+        assert "match 104: bot 961 has no participation in it" in capsys.readouterr().err
+
+    def test_no_games_in_the_window_write_an_empty_listing(self, tmp_path: Path) -> None:
+        out = tmp_path / "games"
+        with respx.mock(assert_all_called=False) as server:
+            routes = serve(server, [made_up_match(101, created=40, finished=39)], [])
+
+            assert main(["bot-games", "961", "--hours", "6", "--out", str(out)]) == 0
+
+        assert read_games(out)["games"] == []
+        assert not routes["participations"].called
+
+    def test_a_refusal_says_why_and_fails(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        with respx.mock() as server:
+            server.get(f"{DEFAULT_BASE_URL}/matches/").mock(return_value=httpx.Response(403, text="Forbidden"))
+
+            assert main(["bot-games", "961", "--out", str(tmp_path / "games")]) == 1
+
+        assert capsys.readouterr().err == "aiarena refused: 403 Forbidden\n"
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            pytest.param(["--hours", "0"], id="no hours"),
+            pytest.param(["--out", "{folder_with_a_file}"], id="a folder that holds a file"),
+            pytest.param([], id="no folder"),
+        ],
+    )
+    def test_a_wrong_command_line_is_refused_before_anything_is_sent(
+        self, tmp_path: Path, arguments: list[str]
+    ) -> None:
+        folder_with_a_file = tmp_path / "old"
+        folder_with_a_file.mkdir()
+        (folder_with_a_file / GAMES_FILE).write_text("{}", encoding="utf-8")
+        arguments = [argument.format(folder_with_a_file=folder_with_a_file) for argument in arguments]
+        if "--out" not in arguments and arguments:
+            arguments += ["--out", str(tmp_path / "games")]
+        with respx.mock(assert_all_called=False) as server:
+            route = server.get(url__startswith=DEFAULT_BASE_URL)
+            with pytest.raises(SystemExit) as exit_info:
+                main(["bot-games", "961", *arguments])
+        assert exit_info.value.code == 2
+        assert not route.called
