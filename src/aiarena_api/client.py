@@ -148,6 +148,25 @@ class AiArenaClient:
         """One match, with its result embedded once it has one."""
         return await self.get(f"/matches/{match_id}/")
 
+    async def list_bot_matches(
+        self, bot_id: int, *, newest_first: bool = False, page_size: int | None = None
+    ) -> AsyncIterator[Match]:
+        """Every match of one bot, oldest or newest first, each with its result embedded once it has one.
+
+        Matches are ordered by id, which follows when each was created, not when it finished: a ladder match waits
+        for its round, often for hours. Newest first, a match created while the listing is paged shifts it by one
+        row, and a match already yielded is not yielded again. `page_size` defaults to the client's; a caller that
+        stops after the newest few asks for fewer.
+        """
+        params: dict[str, Any] = {"bot": bot_id, "ordering": "-id" if newest_first else "id"}
+        if page_size is not None:
+            params["limit"] = page_size
+        seen: set[int] = set()
+        async for item in self.paginate("/matches/", params):
+            if item["id"] not in seen:
+                seen.add(item["id"])
+                yield item
+
     async def list_match_participations(self, match_id: int) -> AsyncIterator[MatchParticipation]:
         """Both bots' sides of one match."""
         async for item in self.paginate("/match-participations/", {"match": match_id}):
@@ -202,6 +221,10 @@ class AiArenaClient:
         """Every map aiarena has ever used."""
         async for item in self.paginate("/maps/"):
             yield item
+
+    async def get_map(self, map_id: int) -> Map:
+        """One map."""
+        return await self.get(f"/maps/{map_id}/")
 
     # --- Bots and users
 

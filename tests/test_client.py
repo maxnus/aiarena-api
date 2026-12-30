@@ -153,10 +153,31 @@ class TestPaging:
             await collect(client.list_rounds(37))
             await collect(client.list_matches_for_round(41734))
             await collect(client.list_match_participations(5030848))
+            await collect(client.list_bot_matches(961))
             await collect(client.list_maps())
 
         run(_run)
-        assert [call.request.url.params.get("ordering") for call in route.calls] == ["id"] * 6
+        assert [call.request.url.params.get("ordering") for call in route.calls] == ["id"] * 7
+
+    @respx.mock
+    def test_a_bot_s_match_shifted_onto_the_next_page_is_not_yielded_twice(self) -> None:
+        """A match created while a newest-first listing is paged pushes the last row of a page onto the next."""
+        second_page = f"{BASE}/matches/?offset=2"
+        respx.get(second_page).mock(
+            return_value=httpx.Response(200, json={"next": None, "results": [{"id": 2}, {"id": 1}]})
+        )
+        respx.get(f"{BASE}/matches/").mock(
+            return_value=httpx.Response(200, json={"next": second_page, "results": [{"id": 3}, {"id": 2}]})
+        )
+        rows = run(lambda c: collect(c.list_bot_matches(961, newest_first=True)))
+        assert [row["id"] for row in rows] == [3, 2, 1]
+
+    @respx.mock
+    def test_a_bot_s_matches_newest_first_in_small_pages(self) -> None:
+        route = respx.get(f"{BASE}/matches/").mock(return_value=httpx.Response(200, json={"next": None, "results": []}))
+        run(lambda c: collect(c.list_bot_matches(961, newest_first=True, page_size=50)))
+        params = route.calls.last.request.url.params
+        assert (params["bot"], params["ordering"], params["limit"]) == ("961", "-id", "50")
 
     @respx.mock
     def test_count_asks_for_a_single_item(self) -> None:
