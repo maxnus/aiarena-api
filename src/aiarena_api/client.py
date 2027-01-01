@@ -174,9 +174,9 @@ class AiArenaClient:
         The token's user must be an aiarena supporter. A refusal raises `httpx.HTTPStatusError`, whose
         `response.text` holds the server's reason.
 
-        aiarena limits how many matches a user may request in 30 days. Its website enforces the limit and refuses a
-        bot against itself, but this endpoint appears to check neither, so keeping to both is up to the caller.
-        Neither bot's stored data is updated by a requested match.
+        aiarena limits how many matches a user may request in 30 days. Its website enforces the limit, refuses a bot
+        against itself and offers only maps whose `enabled` is true, but this endpoint appears to check none of these,
+        so keeping to them is up to the caller. Neither bot's stored data is updated by a requested match.
 
         The request is sent once, without retries: a timeout or a server error can come after the server has created
         the match, and a second send would request another.

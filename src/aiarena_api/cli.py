@@ -135,7 +135,7 @@ def _add_request_match(commands: Any) -> None:
         action="extend",
         required=True,
         metavar="MAP",
-        help="the maps, each by its id or its exact name on aiarena",
+        help="the maps, each by its id or its exact name on aiarena; a disabled map only by its id",
     )
     request_match.add_argument(
         "--count", type=int, default=1, help="how many matches against each opponent on each map (%(default)s)"
@@ -307,9 +307,16 @@ def _check_request_match(parser: argparse.ArgumentParser, args: argparse.Namespa
 async def _request_match(args: argparse.Namespace) -> int:
     async with AiArenaClient() as client:
         try:
-            map_ids = await _map_ids(client, args.maps)
+            map_ids, disabled = await _map_ids(client, args.maps)
         except httpx.HTTPStatusError as error:
             print(f"aiarena refused: {error.response.status_code} {error.response.text}", file=sys.stderr)
+            return 1
+        if disabled:
+            print(
+                f"aiarena has disabled {', '.join(disabled)}: nothing was requested. Give a disabled map by its id to"
+                " request it all the same",
+                file=sys.stderr,
+            )
             return 1
         unknown = [name for name in args.maps if name not in map_ids]
         if unknown:
@@ -339,13 +346,24 @@ async def _request_match(args: argparse.Namespace) -> int:
     return 0
 
 
-async def _map_ids(client: AiArenaClient, maps: Sequence[str]) -> dict[str, int]:
-    """The id of each of `maps`, which are ids or names, leaving out a name aiarena does not have."""
+async def _map_ids(client: AiArenaClient, maps: Sequence[str]) -> tuple[dict[str, int], list[str]]:
+    """The id of each of `maps`, which are ids or names, leaving out a name aiarena does not have, and the names, with
+    their ids, of those it has disabled.
+
+    aiarena keeps every map it has used, and the match request endpoint takes a disabled one, which its website does
+    not offer. An old version's name is easily given for the current one's, so a name is checked; an id is taken as
+    it is.
+    """
     map_ids = {name: int(name) for name in maps if name.isdecimal()}
+    disabled: list[str] = []
     names = set(maps) - map_ids.keys()
     if names:
-        map_ids |= {item["name"]: item["id"] async for item in client.list_maps() if item["name"] in names}
-    return map_ids
+        async for item in client.list_maps():
+            if item["name"] in names:
+                map_ids[item["name"]] = item["id"]
+                if not item["enabled"]:
+                    disabled.append(f"{item['name']} (id {item['id']})")
+    return map_ids, disabled
 
 
 def _print_failed_request(error: httpx.HTTPStatusError | httpx.TransportError) -> None:

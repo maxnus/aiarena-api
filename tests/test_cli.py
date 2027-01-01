@@ -327,7 +327,7 @@ class TestRequestMatch:
 
     @respx.mock
     def test_a_map_is_found_by_its_name(self, capsys: pytest.CaptureFixture[str]) -> None:
-        maps = [{"id": 7, "name": "PylonAIE_v4"}, {"id": 8, "name": "PylonAIE"}]
+        maps = [{"id": 7, "name": "PylonAIE_v4", "enabled": True}, {"id": 8, "name": "PylonAIE", "enabled": True}]
         respx.get(f"{DEFAULT_BASE_URL}/maps/").mock(return_value=httpx.Response(200, json={"results": maps}))
         route = respx.post(REQUEST_URL).mock(side_effect=[created(101), created(102)])
 
@@ -338,7 +338,7 @@ class TestRequestMatch:
 
     def test_an_unknown_map_name_requests_nothing(self, capsys: pytest.CaptureFixture[str]) -> None:
         with respx.mock(assert_all_called=False) as server:
-            maps = [{"id": 7, "name": "PylonAIE_v4"}]
+            maps = [{"id": 7, "name": "PylonAIE_v4", "enabled": True}]
             server.get(f"{DEFAULT_BASE_URL}/maps/").mock(return_value=httpx.Response(200, json={"results": maps}))
             route = server.post(REQUEST_URL)
 
@@ -346,6 +346,17 @@ class TestRequestMatch:
 
         assert not route.called
         assert capsys.readouterr().err == "aiarena has no map named Pylon: nothing was requested\n"
+
+    def test_a_disabled_map_s_name_requests_nothing(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with respx.mock(assert_all_called=False) as server:
+            maps = [{"id": 7, "name": "PylonAIE_v4", "enabled": True}, {"id": 8, "name": "PylonAIE", "enabled": False}]
+            server.get(f"{DEFAULT_BASE_URL}/maps/").mock(return_value=httpx.Response(200, json={"results": maps}))
+            route = server.post(REQUEST_URL)
+
+            assert main(["request-match", "961", "--opponents", "12", "--maps", "PylonAIE_v4", "PylonAIE"]) == 1
+
+        assert not route.called
+        assert "aiarena has disabled PylonAIE (id 8): nothing was requested" in capsys.readouterr().err
 
     @respx.mock
     def test_a_refused_map_listing_says_why_and_fails(self, capsys: pytest.CaptureFixture[str]) -> None:

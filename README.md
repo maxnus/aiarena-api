@@ -155,6 +155,8 @@ Bots are given by id, maps by id or by their exact name on aiarena. It says on s
 request, then prints a line on stdout for each one requested: the match's id, the opponent and the map, separated by
 tabs.
 
+- **Disabled maps:** aiarena keeps the maps it no longer uses, and its API takes requests on them. A disabled map's name
+  is refused before anything is requested, since it is easily an old version's; give its id to request it all the same.
 - **Supporters only:** aiarena takes match requests over its API only from its supporters, bronze tier or higher, and
   refuses others with a 403 that says so.
 - **Keep to your limit:** aiarena limits how many matches a user may request in 30 days. The defaults in its source are
