@@ -300,3 +300,119 @@ class TestBotGames:
                 main(["bot-games", "961", *arguments])
         assert exit_info.value.code == 2
         assert not route.called
+
+
+REQUEST_URL = f"{DEFAULT_BASE_URL}/match-requests/request_single/"
+
+
+def created(match_id: int) -> httpx.Response:
+    return httpx.Response(201, json={"message": "Match requested successfully", "match_id": match_id})
+
+
+class TestRequestMatch:
+    @respx.mock
+    def test_each_opponent_is_requested_on_each_map_count_times(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """Every pairing is requested once before any is repeated."""
+        route = respx.post(REQUEST_URL).mock(side_effect=[created(match_id) for match_id in range(101, 109)])
+
+        assert main(["request-match", "961", "--opponents", "12", "34", "--maps", "7", "8", "--count", "2"]) == 0
+
+        once = [b"bot1=961&bot2=12&map=7", b"bot1=961&bot2=12&map=8", b"bot1=961&bot2=34&map=7"]
+        once.append(b"bot1=961&bot2=34&map=8")
+        assert [call.request.content for call in route.calls] == once * 2
+        output = capsys.readouterr()
+        assert output.out.splitlines()[:3] == ["101\t12\t7", "102\t12\t8", "103\t34\t7"]
+        assert len(output.out.splitlines()) == 8
+        assert output.err == "Requesting 8 matches: opponents 2 x maps 2 x count 2\nRequested 8 matches\n"
+
+    @respx.mock
+    def test_a_map_is_found_by_its_name(self, capsys: pytest.CaptureFixture[str]) -> None:
+        maps = [{"id": 7, "name": "PylonAIE_v4", "enabled": True}, {"id": 8, "name": "PylonAIE", "enabled": True}]
+        respx.get(f"{DEFAULT_BASE_URL}/maps/").mock(return_value=httpx.Response(200, json={"results": maps}))
+        route = respx.post(REQUEST_URL).mock(side_effect=[created(101), created(102)])
+
+        assert main(["request-match", "961", "--opponents", "12", "--maps", "PylonAIE", "9"]) == 0
+
+        assert [call.request.content[-5:] for call in route.calls] == [b"map=8", b"map=9"]
+        assert capsys.readouterr().out == "101\t12\tPylonAIE\n102\t12\t9\n"
+
+    def test_an_unknown_map_name_requests_nothing(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with respx.mock(assert_all_called=False) as server:
+            maps = [{"id": 7, "name": "PylonAIE_v4", "enabled": True}]
+            server.get(f"{DEFAULT_BASE_URL}/maps/").mock(return_value=httpx.Response(200, json={"results": maps}))
+            route = server.post(REQUEST_URL)
+
+            assert main(["request-match", "961", "--opponents", "12", "--maps", "PylonAIE_v4", "Pylon"]) == 1
+
+        assert not route.called
+        assert capsys.readouterr().err == "aiarena has no map named Pylon: nothing was requested\n"
+
+    def test_a_disabled_map_s_name_requests_nothing(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with respx.mock(assert_all_called=False) as server:
+            maps = [{"id": 7, "name": "PylonAIE_v4", "enabled": True}, {"id": 8, "name": "PylonAIE", "enabled": False}]
+            server.get(f"{DEFAULT_BASE_URL}/maps/").mock(return_value=httpx.Response(200, json={"results": maps}))
+            route = server.post(REQUEST_URL)
+
+            assert main(["request-match", "961", "--opponents", "12", "--maps", "PylonAIE_v4", "PylonAIE"]) == 1
+
+        assert not route.called
+        assert "aiarena has disabled PylonAIE (id 8): nothing was requested" in capsys.readouterr().err
+
+    @respx.mock
+    def test_a_refused_map_listing_says_why_and_fails(self, capsys: pytest.CaptureFixture[str]) -> None:
+        respx.get(f"{DEFAULT_BASE_URL}/maps/").mock(return_value=httpx.Response(403, text="Forbidden"))
+
+        assert main(["request-match", "961", "--opponents", "12", "--maps", "PylonAIE_v4"]) == 1
+        assert capsys.readouterr().err == "aiarena refused: 403 Forbidden\n"
+
+    @respx.mock
+    def test_a_refusal_partway_keeps_the_ids_requested_and_fails(self, capsys: pytest.CaptureFixture[str]) -> None:
+        refusal = httpx.Response(403, json={"message": "You need to be a supporter to use this feature."})
+        route = respx.post(REQUEST_URL).mock(side_effect=[created(101), refusal, created(103)])
+
+        assert main(["request-match", "961", "--opponents", "12", "34", "56", "--maps", "7"]) == 1
+
+        assert route.call_count == 2
+        output = capsys.readouterr()
+        assert output.out == "101\t12\t7\n"
+        assert 'aiarena refused: 403 {"message":"You need to be a supporter to use this feature."}\n' in output.err
+        assert "Requested 1 of 3 matches, and stopped at bot 34 on 7\n" in output.err
+        assert "may have been requested" not in output.err
+
+    @respx.mock
+    @pytest.mark.parametrize(
+        ("failure", "message"),
+        [
+            pytest.param(httpx.Response(502, text="Bad Gateway"), "aiarena refused: 502 Bad Gateway", id="a 502"),
+            pytest.param(httpx.ReadTimeout(""), "no answer from aiarena: ReadTimeout('')", id="a timeout"),
+        ],
+    )
+    def test_a_request_that_may_have_been_carried_out_is_not_repeated(
+        self, failure: httpx.Response | Exception, message: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        route = respx.post(REQUEST_URL).mock(side_effect=[created(101), failure, created(103)])
+
+        assert main(["request-match", "961", "--opponents", "12", "--maps", "7", "--count", "3"]) == 1
+
+        assert route.call_count == 2
+        output = capsys.readouterr()
+        assert output.out == "101\t12\t7\n"
+        assert message in output.err
+        assert "The match may have been requested all the same" in output.err
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            pytest.param(["--maps", "7"], id="no opponent"),
+            pytest.param(["--opponents", "12"], id="no map"),
+            pytest.param(["--opponents", "12", "--maps", "7", "--count", "0"], id="no matches"),
+            pytest.param(["--opponents", "12", "961", "--maps", "7"], id="the bot against itself"),
+        ],
+    )
+    def test_a_wrong_command_line_is_refused_before_anything_is_sent(self, arguments: list[str]) -> None:
+        with respx.mock(assert_all_called=False) as server:
+            route = server.route(url__startswith=DEFAULT_BASE_URL)
+            with pytest.raises(SystemExit) as exit_info:
+                main(["request-match", "961", *arguments])
+        assert exit_info.value.code == 2
+        assert not route.called

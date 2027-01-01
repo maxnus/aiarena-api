@@ -8,7 +8,7 @@ other.
 It does the parts every script against aiarena ends up rewriting:
 
 - **Retries:** server errors and dropped connections are retried with backoff; client errors are raised at once.
-  Uploads are sent once, since the server may have stored one it failed to answer for.
+  Uploads and match requests are sent once, since the server may have carried out one it failed to answer for.
 - **Paging:** list endpoints are read to the end with `async for`, ordered by id so that pages neither repeat nor skip
   rows that change while they are read.
 - **Pacing:** an optional cap on requests per minute, shared by every concurrent caller, which tightens on its own
@@ -64,6 +64,15 @@ async with AiArenaClient() as client:
     data_zip = await client.download_bot_data(961)
     log_zip = await client.download_match_log(participation_id)
 ```
+
+A supporter of aiarena can request matches, one a call, between any two bots on a map:
+
+```python
+async with AiArenaClient() as client:
+    match_id = await client.request_match(961, 12, map_id)
+```
+
+See [Requesting matches](#requesting-matches) for the limit to keep to.
 
 A long job, such as importing a season, should be paced:
 
@@ -132,6 +141,33 @@ them. `log` is the log's folder, or null when no log could be fetched: aiarena k
 or the token's user does not own the bot. A message on stderr says which, game by game. A game is in the window by
 when it finished, and the listing reads a week further back, since a ladder match can wait for its round for days
 before it is played.
+
+### Requesting matches
+
+`aiarena-api request-match` requests matches of a bot against each opponent on each map, `--count` times over, 1 by
+default. This requests 2 opponents x 2 maps x 3 = 12 matches:
+
+```bash
+uvx aiarena-api request-match 961 --opponents 12 34 --maps PylonAIE_v4 MagannathaAIE_v2 --count 3
+```
+
+Bots are given by id, maps by id or by their exact name on aiarena. It says on stderr how many matches it is about to
+request, then prints a line on stdout for each one requested: the match's id, the opponent and the map, separated by
+tabs.
+
+- **Disabled maps:** aiarena keeps the maps it no longer uses, and its API takes requests on them. A disabled map's name
+  is refused before anything is requested, since it is easily an old version's; give its id to request it all the same.
+- **Supporters only:** aiarena takes match requests over its API only from its supporters, bronze tier or higher, and
+  refuses others with a 403 that says so.
+- **Keep to your limit:** aiarena limits how many matches a user may request in 30 days. The defaults in its source are
+  80 for bronze, 200 for silver and 600 for gold; its
+  [match request page](https://aiarena.net/requestmatch/) shows yours and how many are left. The API does not appear to
+  enforce the limit, and neither does this package, so count your requests and stay within it: the matches run on
+  machines that volunteers provide.
+- **A failure ends the command:** it prints the server's reason and how many matches were requested, and exits with 1.
+  The ids printed until then are of matches that will be played. A request is never repeated, so after a timeout or a
+  server error, check on aiarena whether the match was created before requesting it again.
+- **No bot data is kept:** a requested match does not update either bot's stored data.
 
 ## Develop
 

@@ -49,6 +49,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "update-bot":
         _check_update_bot(parser, args)
         return asyncio.run(_update_bot(args))
+    if args.command == "request-match":
+        _check_request_match(parser, args)
+        return asyncio.run(_request_match(args))
     _check_bot_games(parser, args)
     return asyncio.run(_bot_games(args))
 
@@ -60,6 +63,7 @@ def _build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     _add_update_bot(commands)
     _add_bot_games(commands)
+    _add_request_match(commands)
     return parser
 
 
@@ -109,6 +113,33 @@ def _add_bot_games(commands: Any) -> None:
         "--hours", type=float, default=24.0, help="how far back to look, by when a game finished (%(default)s)"
     )
     bot_games.add_argument("--out", type=Path, required=True, help="the folder to write to, new or empty")
+
+
+def _add_request_match(commands: Any) -> None:
+    request_match = commands.add_parser(
+        "request-match",
+        help="request matches of a bot against others",
+        description="Request matches of a bot against each opponent on each map, --count times over: 3 opponents on 2"
+        " maps with --count 2 are 12 matches. The token's user must be an aiarena supporter. aiarena limits the"
+        " matches a user may request in 30 days, and this command does not check the limit: keep to it yourself.",
+        epilog="Prints a line for each match requested: its id, the opponent and the map, separated by tabs. Each"
+        " request is sent once, and the first that fails ends the command.",
+    )
+    request_match.add_argument("bot_id", type=int, help="the bot's id, as in the address of its page")
+    request_match.add_argument(
+        "--opponents", type=int, nargs="+", action="extend", required=True, metavar="BOT_ID", help="the opponents' ids"
+    )
+    request_match.add_argument(
+        "--maps",
+        nargs="+",
+        action="extend",
+        required=True,
+        metavar="MAP",
+        help="the maps, each by its id or its exact name on aiarena; a disabled map only by its id",
+    )
+    request_match.add_argument(
+        "--count", type=int, default=1, help="how many matches against each opponent on each map (%(default)s)"
+    )
 
 
 def _add_switch(
@@ -261,3 +292,88 @@ def _game(match: Match, participation: MatchParticipation, *, map_name: str, log
         "game_steps": result["game_steps"],
         "log": log,
     }
+
+
+# --- request-match
+
+
+def _check_request_match(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.count < 1:
+        parser.error("--count must be 1 or more")
+    if args.bot_id in args.opponents:
+        parser.error(f"bot {args.bot_id} cannot play against itself")
+
+
+async def _request_match(args: argparse.Namespace) -> int:
+    async with AiArenaClient() as client:
+        try:
+            map_ids, disabled = await _map_ids(client, args.maps)
+        except httpx.HTTPStatusError as error:
+            print(f"aiarena refused: {error.response.status_code} {error.response.text}", file=sys.stderr)
+            return 1
+        if disabled:
+            print(
+                f"aiarena has disabled {', '.join(disabled)}: nothing was requested. Give a disabled map by its id to"
+                " request it all the same",
+                file=sys.stderr,
+            )
+            return 1
+        unknown = [name for name in args.maps if name not in map_ids]
+        if unknown:
+            print(f"aiarena has no map named {', '.join(unknown)}: nothing was requested", file=sys.stderr)
+            return 1
+        # Every pairing is requested once before any is repeated, so that a failure partway leaves them about even.
+        pairings = [(opponent, map_name) for opponent in args.opponents for map_name in args.maps]
+        matches = pairings * args.count
+        print(
+            f"Requesting {len(matches)} matches: opponents {len(args.opponents)} x maps {len(args.maps)}"
+            f" x count {args.count}",
+            file=sys.stderr,
+        )
+        for requested, (opponent, map_name) in enumerate(matches):
+            try:
+                match_id = await client.request_match(args.bot_id, opponent, map_ids[map_name])
+            except (httpx.HTTPStatusError, httpx.TransportError) as error:
+                _print_failed_request(error)
+                print(
+                    f"Requested {requested} of {len(matches)} matches, and stopped at bot {opponent} on {map_name}",
+                    file=sys.stderr,
+                )
+                return 1
+            # Flushed, so that the id of a match already requested is not lost if the command is killed.
+            print(match_id, opponent, map_name, sep="\t", flush=True)
+    print(f"Requested {len(matches)} matches", file=sys.stderr)
+    return 0
+
+
+async def _map_ids(client: AiArenaClient, maps: Sequence[str]) -> tuple[dict[str, int], list[str]]:
+    """The id of each of `maps`, which are ids or names, leaving out a name aiarena does not have, and the names, with
+    their ids, of those it has disabled.
+
+    aiarena keeps every map it has used, and the match request endpoint takes a disabled one, which its website does
+    not offer. An old version's name is easily given for the current one's, so a name is checked; an id is taken as
+    it is.
+    """
+    map_ids = {name: int(name) for name in maps if name.isdecimal()}
+    disabled: list[str] = []
+    names = set(maps) - map_ids.keys()
+    if names:
+        async for item in client.list_maps():
+            if item["name"] in names:
+                map_ids[item["name"]] = item["id"]
+                if not item["enabled"]:
+                    disabled.append(f"{item['name']} (id {item['id']})")
+    return map_ids, disabled
+
+
+def _print_failed_request(error: httpx.HTTPStatusError | httpx.TransportError) -> None:
+    """Say why a match request failed, and whether the match may exist all the same."""
+    if isinstance(error, httpx.HTTPStatusError):
+        print(f"aiarena refused: {error.response.status_code} {error.response.text}", file=sys.stderr)
+        if error.response.status_code < 500:
+            return
+    else:
+        print(f"no answer from aiarena: {error!r}", file=sys.stderr)
+    print(
+        "The match may have been requested all the same: check on aiarena before requesting it again", file=sys.stderr
+    )

@@ -190,6 +190,13 @@ class Match(TypedDict):
     tags: list[MatchTag]
 
 
+class RequestedMatch(TypedDict):
+    """The answer to a match request."""
+
+    message: str
+    match_id: int
+
+
 class MatchParticipation(TypedDict):
     id: int
     match: int
