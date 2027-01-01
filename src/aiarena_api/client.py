@@ -15,6 +15,7 @@ from aiarena_api.schema import (
     Map,
     Match,
     MatchParticipation,
+    RequestedMatch,
     Round,
     User,
 )
@@ -166,6 +167,24 @@ class AiArenaClient:
             if item["id"] not in seen:
                 seen.add(item["id"])
                 yield item
+
+    async def request_match(self, bot1_id: int, bot2_id: int, map_id: int) -> int:
+        """Request one match between two bots on a map, and return the new match's id.
+
+        The token's user must be an aiarena supporter. A refusal raises `httpx.HTTPStatusError`, whose
+        `response.text` holds the server's reason.
+
+        aiarena limits how many matches a user may request in 30 days. Its website enforces the limit and refuses a
+        bot against itself, but this endpoint appears to check neither, so keeping to both is up to the caller.
+        Neither bot's stored data is updated by a requested match.
+
+        The request is sent once, without retries: a timeout or a server error can come after the server has created
+        the match, and a second send would request another.
+        """
+        data = {"bot1": bot1_id, "bot2": bot2_id, "map": map_id}
+        response = await self._send("POST", "/match-requests/request_single/", data=data, max_attempts=1)
+        requested: RequestedMatch = response.json()
+        return requested["match_id"]
 
     async def list_match_participations(self, match_id: int) -> AsyncIterator[MatchParticipation]:
         """Both bots' sides of one match."""

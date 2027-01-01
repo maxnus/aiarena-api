@@ -324,6 +324,46 @@ class TestUpdateBot:
             run(lambda c: c.update_bot(961))
 
 
+class TestRequestMatch:
+    URL = f"{BASE}/match-requests/request_single/"
+
+    @respx.mock
+    def test_the_new_match_s_id_is_returned(self) -> None:
+        answer = {"message": "Match requested successfully", "match_id": 5030848}
+        route = respx.post(self.URL).mock(return_value=httpx.Response(201, json=answer))
+
+        assert run(lambda c: c.request_match(961, 12, 7)) == 5030848
+        assert route.calls.last.request.content == b"bot1=961&bot2=12&map=7"
+
+    @respx.mock
+    @pytest.mark.parametrize(
+        ("failure", "error"),
+        [
+            pytest.param(httpx.Response(429), httpx.HTTPStatusError, id="a 429"),
+            pytest.param(httpx.Response(504), httpx.HTTPStatusError, id="a 504"),
+            pytest.param(httpx.ReadTimeout("slow"), httpx.ReadTimeout, id="a timeout"),
+        ],
+    )
+    def test_a_request_is_sent_once(
+        self, failure: httpx.Response | Exception, error: type[Exception], fast_sleep: None
+    ) -> None:
+        """The server may have created the match before it failed to answer, and a retry would request another."""
+        route = respx.post(self.URL).mock(side_effect=[failure, httpx.Response(201, json={"match_id": 1})])
+
+        with pytest.raises(error):
+            run(lambda c: c.request_match(961, 12, 7))
+        assert route.call_count == 1
+
+    @respx.mock
+    def test_a_refusal_carries_the_server_s_reason(self) -> None:
+        reason = {"message": "You need to be a supporter to use this feature."}
+        respx.post(self.URL).mock(return_value=httpx.Response(403, json=reason))
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            run(lambda c: c.request_match(961, 12, 7))
+        assert exc_info.value.response.json() == reason
+
+
 class TestDownloads:
     @respx.mock
     @pytest.mark.parametrize(
